@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (
 )
 
 from services.mock_data import (
-    get_conversation, add_message, generate_mock_reply
+    get_conversation, add_message
 )
 
 
@@ -148,8 +148,6 @@ class ChatDialog(QDialog):
         root.addWidget(self._build_input_bar())
 
         self._refresh_messages()
-        if not get_conversation(mechanic["id"]):
-            QTimer.singleShot(400, self._send_mechanic_greeting)
 
     def _build_header(self):
         header = QFrame()
@@ -252,21 +250,17 @@ class ChatDialog(QDialog):
         for msg in get_conversation(self.mechanic["id"]):
             self._append_bubble(msg)
 
-    def _send_mechanic_greeting(self):
-        from services.mock_data import add_message
-        msg = add_message(self.mechanic["id"], "mechanic", generate_mock_reply(
-            self.mechanic["id"], "", has_attachment=False
-        ))
-        self._append_bubble(msg)
-
     def _send_text(self):
         text = self.input.text().strip()
         if not text:
             return
         self.input.clear()
+        existing = get_conversation(self.mechanic["id"])
+        is_first_user_msg = not any(m.get("sender") == "user" for m in existing)
         msg = add_message(self.mechanic["id"], "user", text)
         self._append_bubble(msg)
-        self._schedule_mock_reply(text, has_attachment=False)
+        if is_first_user_msg:
+            QTimer.singleShot(900, self._send_welcome_reply)
 
     def _send_report(self):
         if not self.report_payloads:
@@ -282,48 +276,26 @@ class ChatDialog(QDialog):
         self.last_sent_payload = payload
         summary = payload.get("summary", "")
         title = payload.get("title", "Analiz Raporu")
+        existing = get_conversation(self.mechanic["id"])
+        is_first_user_msg = not any(m.get("sender") == "user" for m in existing)
         msg = add_message(
             self.mechanic["id"],
             "user",
             "Analiz raporumu gönderiyorum. Fiyat alabilir miyim?",
-            attachment={"title": title, "summary": summary},
+            attachment={
+                "title": title,
+                "summary": summary,
+                "entry": payload.get("entry"),
+            },
         )
         self._append_bubble(msg)
-        self._schedule_mock_reply("", has_attachment=True)
+        if is_first_user_msg:
+            QTimer.singleShot(900, self._send_welcome_reply)
 
-    def _schedule_mock_reply(self, user_text, has_attachment):
-        self._show_typing_indicator()
-        QTimer.singleShot(1400, lambda: self._deliver_mock_reply(user_text, has_attachment))
-
-    def _show_typing_indicator(self):
-        self._typing_widget = QLabel("yazıyor…")
-        self._typing_widget.setObjectName("TypingIndicator")
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self._typing_widget)
-        row.addStretch(1)
-        w = QWidget()
-        w.setLayout(row)
-        self._typing_holder = w
-        insert_at = self.msg_layout.count() - 1
-        self.msg_layout.insertWidget(insert_at, w)
-        QTimer.singleShot(60, lambda: self.scroll.verticalScrollBar().setValue(
-            self.scroll.verticalScrollBar().maximum()
-        ))
-
-    def _deliver_mock_reply(self, user_text, has_attachment):
-        if hasattr(self, "_typing_holder") and self._typing_holder is not None:
-            self._typing_holder.deleteLater()
-            self._typing_holder = None
-
-        price_hint = None
-        hint_source = self.last_sent_payload or (self.report_payloads[0] if self.report_payloads else None)
-        if hint_source and (has_attachment or "fiyat" in user_text.lower() or "anlaş" in user_text.lower()):
-            price_hint = hint_source.get("price_hint")
-
-        reply_text = generate_mock_reply(
-            self.mechanic["id"], user_text,
-            has_attachment=has_attachment, price_hint=price_hint,
+    def _send_welcome_reply(self):
+        text = (
+            f"Merhaba, hoş geldiniz! Mesajınız {self.mechanic['name']} "
+            "ekibine ulaştı, en kısa sürede dönüş yapacağız."
         )
-        msg = add_message(self.mechanic["id"], "mechanic", reply_text)
+        msg = add_message(self.mechanic["id"], "mechanic", text)
         self._append_bubble(msg)

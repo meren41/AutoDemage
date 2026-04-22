@@ -1,10 +1,66 @@
+import logging
 import math
 from datetime import datetime
 from random import choice, uniform
 from urllib.parse import quote_plus
 
 
+logger = logging.getLogger(__name__)
+
 _USER_STORE = []
+
+
+def _db_add_user(payload):
+    try:
+        from database.crud import add_user
+        return add_user(payload)
+    except Exception as exc:
+        logger.debug("DB add_user skipped: %s", exc)
+        return None
+
+
+def _db_update_user(email, fields):
+    try:
+        from database.crud import update_user_by_email
+        return update_user_by_email(email, fields)
+    except Exception as exc:
+        logger.debug("DB update_user skipped: %s", exc)
+        return False
+
+
+def _hydrate_users_from_db():
+    """Uygulama ilk import edildiğinde DB'deki kullanıcıları ve tamircileri
+    bellekteki yapılarla senkronize eder. DB ulaşılamıyorsa sessizce geçilir."""
+    try:
+        from database.crud import init_db, list_users
+    except Exception:
+        return
+    try:
+        init_db()
+        users = list_users()
+    except Exception as exc:
+        logger.debug("DB hydrate skipped: %s", exc)
+        return
+    for u in users:
+        _USER_STORE.append(u)
+        if u.get("user_type") == "mechanic" and u.get("mechanic_id"):
+            if any(m["id"] == u["mechanic_id"] for m in _MECHANICS):
+                continue
+            _MECHANICS.append({
+                "id": u["mechanic_id"],
+                "name": u.get("company_name") or f"{u.get('first_name','')} {u.get('last_name','')}".strip(),
+                "rating": 4.5,
+                "reviews": 0,
+                "specialty": u.get("specialty") or "Kaporta & Boya",
+                "phone": u.get("company_phone") or u.get("phone") or "",
+                "address": f"{u.get('company_address','')}, {u.get('district','')}/{u.get('city','')}",
+                "lat": _USER_LOCATION["lat"],
+                "lon": _USER_LOCATION["lon"],
+                "color": "#4f6bff",
+                "online": True,
+                "experience_years": u.get("experience_years") or 1,
+                "brands": u.get("brands") or ["Tümü"],
+            })
 
 
 def _is_valid_email(email):
@@ -31,7 +87,7 @@ def register_user(first_name, last_name, phone, email):
         if user["email"] == email:
             return False, "Bu Gmail adresi zaten kayıtlı."
 
-    _USER_STORE.append({
+    record = {
         "first_name": first_name,
         "last_name": last_name,
         "phone": phone,
@@ -42,7 +98,11 @@ def register_user(first_name, last_name, phone, email):
         "car_model": "",
         "year": "",
         "photo_path": "",
-    })
+    }
+    saved = _db_add_user(record)
+    if saved is not None:
+        record = saved
+    _USER_STORE.append(record)
     return True, "Kayıt başarıyla oluşturuldu."
 
 
@@ -70,7 +130,12 @@ def register_mechanic(first_name, last_name, phone, email,
         if user["email"] == email:
             return False, "Bu Gmail adresi zaten kayıtlı."
 
-    mechanic_id = f"mx{len(_MECHANICS) + 1}"
+    existing_ids = {m["id"] for m in _MECHANICS}
+    n = len(_MECHANICS) + 1
+    while f"mx{n}" in existing_ids:
+        n += 1
+    mechanic_id = f"mx{n}"
+
     _MECHANICS.append({
         "id": mechanic_id,
         "name": company_name,
@@ -87,7 +152,7 @@ def register_mechanic(first_name, last_name, phone, email,
         "brands": ["Tümü"],
     })
 
-    _USER_STORE.append({
+    record = {
         "first_name": first_name,
         "last_name": last_name,
         "phone": phone,
@@ -95,6 +160,7 @@ def register_mechanic(first_name, last_name, phone, email,
         "user_type": "mechanic",
         "mechanic_id": mechanic_id,
         "company_name": company_name,
+        "company_phone": phone,
         "city": city,
         "district": district,
         "postal_code": postal_code,
@@ -104,7 +170,11 @@ def register_mechanic(first_name, last_name, phone, email,
         "car_model": "",
         "year": "",
         "photo_path": "",
-    })
+    }
+    saved = _db_add_user(record)
+    if saved is not None:
+        record = saved
+    _USER_STORE.append(record)
     return True, "Tamirci kaydı başarıyla oluşturuldu."
 
 
@@ -194,6 +264,9 @@ _MECHANICS = [
      "lat": 41.0212, "lon": 29.1208, "color": "#06b6d4", "online": True,
      "experience_years": 10, "brands": ["Škoda", "SEAT", "Volkswagen", "Audi"]},
 ]
+
+
+_hydrate_users_from_db()
 
 
 def _haversine_km(lat1, lon1, lat2, lon2):
@@ -305,6 +378,7 @@ def update_mechanic_profile(mechanic_id, company_name, company_phone,
     target["experience_years"] = experience_years
     target["brands"] = brands_list
 
+    updated_email = None
     for user in _USER_STORE:
         if user.get("mechanic_id") == mechanic_id:
             user["company_name"] = company_name
@@ -316,7 +390,20 @@ def update_mechanic_profile(mechanic_id, company_name, company_phone,
             user["specialty"] = specialty
             user["experience_years"] = experience_years
             user["brands"] = brands_list
+            updated_email = user.get("email")
             break
+    if updated_email:
+        _db_update_user(updated_email, {
+            "company_name": company_name,
+            "company_phone": company_phone,
+            "city": city,
+            "district": district,
+            "postal_code": postal_code,
+            "company_address": company_address,
+            "specialty": specialty,
+            "experience_years": experience_years,
+            "brands": brands_list,
+        })
     return True, "Tamirhane bilgileri güncellendi."
 
 

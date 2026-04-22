@@ -996,6 +996,7 @@ class MainWindow(QMainWindow):
             "summary": summary,
             "price_hint": price_hint,
             "date": entry.get("date", ""),
+            "entry": entry,
         }
 
     def _build_report_payloads(self):
@@ -1183,8 +1184,18 @@ class MainWindow(QMainWindow):
         self.history_list.setIconSize(QSize(64, 64))
         self.history_list.itemClicked.connect(self.open_history_detail)
 
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(10)
+        self.delete_history_button = QPushButton("Seçili Kaydı Sil")
+        self.delete_history_button.setObjectName("GhostButton")
+        self.delete_history_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.delete_history_button.clicked.connect(self.delete_selected_history_entry)
+        actions_row.addStretch()
+        actions_row.addWidget(self.delete_history_button)
+
         card_layout.addWidget(self.history_desc)
         card_layout.addWidget(self.history_list)
+        card_layout.addLayout(actions_row)
 
         layout.addWidget(card, 1)
 
@@ -1225,6 +1236,52 @@ class MainWindow(QMainWindow):
             return
         dialog = HistoryDetailDialog(entry, self)
         dialog.exec()
+
+    def delete_selected_history_entry(self):
+        item = self.history_list.currentItem()
+        if item is None:
+            QMessageBox.information(
+                self, "Kayıt Sil",
+                "Lütfen önce silmek istediğiniz kaydı seçin."
+            )
+            return
+        entry = item.data(Qt.ItemDataRole.UserRole)
+        if entry is None or entry not in self.history_entries:
+            return
+
+        v = entry.get("vehicle") or {}
+        vehicle_label = f"{v.get('brand','')} {v.get('model','')}".strip() or "Kayıt"
+        confirm = QMessageBox.question(
+            self, "Kayıt Sil",
+            f"{entry.get('date','')} tarihli '{vehicle_label}' kaydını silmek istiyor musunuz?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+
+        self.history_entries.remove(entry)
+        db_id = entry.get("db_id")
+        if db_id:
+            try:
+                from database.crud import delete_analysis_report
+                delete_analysis_report(db_id)
+            except Exception:
+                pass
+        self.refresh_history_page()
+        self.refresh_marketplace_page()
+
+    def _load_history_from_db(self):
+        """Giriş yapan kullanıcının kayıtlı analizlerini SQLite'tan yükler."""
+        self.history_entries = []
+        email = (self.current_user or {}).get("email")
+        if not email:
+            return
+        try:
+            from database.crud import list_analysis_reports
+            self.history_entries = list_analysis_reports(email) or []
+        except Exception:
+            self.history_entries = []
 
     def build_mechanic_workshop_page(self):
         page = QWidget()
@@ -1392,16 +1449,40 @@ class MainWindow(QMainWindow):
         if att:
             title = att.get("title", "Analiz Raporu")
             summary = att.get("summary", "")
-            report = QLabel(f"📎 <b>{title}</b><br>{summary}")
-            report.setTextFormat(Qt.TextFormat.RichText)
-            report.setWordWrap(True)
-            report.setStyleSheet(
-                "background: rgba(139, 92, 246, 0.10);"
-                "border: 1px solid rgba(139, 92, 246, 0.30);"
-                "border-radius: 8px; padding: 8px 10px;"
-            )
-            v.addWidget(report)
+            entry = att.get("entry")
+            if entry:
+                report_btn = QPushButton(f"📎  {title}\n{summary}\n\n▸ Detayları görüntüle")
+                report_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                report_btn.setStyleSheet(
+                    "QPushButton {"
+                    "background: rgba(139, 92, 246, 0.10);"
+                    "border: 1px solid rgba(139, 92, 246, 0.30);"
+                    "border-radius: 8px; padding: 10px 12px;"
+                    "text-align: left; color: #e8e6ff;"
+                    "} QPushButton:hover {"
+                    "background: rgba(139, 92, 246, 0.20);"
+                    "border-color: rgba(225, 200, 100, 0.60);"
+                    "}"
+                )
+                report_btn.clicked.connect(lambda _=False, e=entry: self._open_received_report(e))
+                v.addWidget(report_btn)
+            else:
+                report = QLabel(f"📎 <b>{title}</b><br>{summary}")
+                report.setTextFormat(Qt.TextFormat.RichText)
+                report.setWordWrap(True)
+                report.setStyleSheet(
+                    "background: rgba(139, 92, 246, 0.10);"
+                    "border: 1px solid rgba(139, 92, 246, 0.30);"
+                    "border-radius: 8px; padding: 8px 10px;"
+                )
+                v.addWidget(report)
         return wrap
+
+    def _open_received_report(self, entry):
+        if not entry:
+            return
+        dialog = HistoryDetailDialog(entry, self)
+        dialog.exec()
 
     def select_image(self):
         file_path, _ = QFileDialog.getOpenFileName(
@@ -1468,10 +1549,23 @@ class MainWindow(QMainWindow):
             "analysis": self.last_analysis,
             "vehicle": self.last_vehicle,
         }
+
+        email = (self.current_user or {}).get("email")
+        if email:
+            try:
+                from database.crud import save_analysis_report
+                db_id = save_analysis_report(email, entry)
+                if db_id:
+                    entry["db_id"] = db_id
+            except Exception:
+                pass
+
         self.history_entries.insert(0, entry)
 
         self.refresh_marketplace_page()
         self.refresh_history_page()
+
+        self._persist_analysis_to_db(entry)
 
         self.save_button.setText("Kaydedildi ✓")
         self.save_button.setEnabled(False)
@@ -1495,6 +1589,36 @@ class MainWindow(QMainWindow):
                 f"Analiz görseliyle birlikte kaydedildi.\n\nAraç: {vehicle_label}\n"
                 "Belirgin hasarlı parça tespit edilmediği için fiyat karşılaştırması yapılmayacak."
             )
+
+    def _persist_analysis_to_db(self, entry):
+        """Kaydedilen analiz kaydını PostgreSQL'deki dataset_analyses tablosuna
+        iletir. Veritabanı kurulu değilse veya bağlantı başarısızsa sessizce
+        geçilir — kullanıcı arayüzü etkilenmez."""
+        try:
+            from database.crud import save_dataset_analysis
+        except Exception:
+            return
+
+        analysis = entry.get("analysis") or {}
+        vehicle = entry.get("vehicle") or {}
+        parts = analysis.get("damaged_parts") or []
+        brand = vehicle.get("brand", "") or "Bilinmeyen"
+        model = vehicle.get("model", "") or ""
+        year = vehicle.get("year", "") or ""
+        dataset_name = f"{brand} {model} {year}".strip() or "damage_analysis"
+
+        try:
+            save_dataset_analysis(
+                dataset_name=dataset_name,
+                num_classes=len(parts),
+                total_images=1,
+                imbalance_status=analysis.get("damage_level"),
+                recommended_augmentations=analysis.get("damage_status"),
+                selected_augmentations=parts,
+                notes=analysis.get("note"),
+            )
+        except Exception:
+            pass
 
     def switch_page(self, index):
         self.pages.setCurrentIndex(index)
@@ -1763,23 +1887,17 @@ class MainWindow(QMainWindow):
         email = (self.login_email.text() or "").strip().lower()
         phone = (self.login_phone.text() or "").strip()
 
-        user, _ = login_user(email, phone)
+        user, msg = login_user(email, phone)
         if user is None:
-            user = {
-                "first_name": "Misafir",
-                "last_name": "",
-                "email": email or "misafir@autodamage.ai",
-                "phone": phone,
-                "plate": "",
-                "car_brand": "",
-                "car_model": "",
-                "year": "",
-                "photo_path": "",
-            }
+            QMessageBox.warning(self, "Giriş Başarısız", msg)
+            return
 
         self.current_user = user
         self.login_email.clear()
         self.login_phone.clear()
+        self._load_history_from_db()
+        self.refresh_history_page()
+        self.refresh_marketplace_page()
         self.refresh_user_strip()
         self._refresh_own_car_display()
         self._apply_role_visibility()
@@ -1799,13 +1917,47 @@ class MainWindow(QMainWindow):
             return
         self.current_user = None
         self.history_entries = []
+        self._reset_analysis_page_state()
+        self.refresh_history_page()
+        self.refresh_marketplace_page()
         self.refresh_user_strip()
         self._refresh_own_car_display()
-        self.refresh_history_page()
         self._apply_role_visibility()
         self.switch_page(0)
         self.auth_stack.setCurrentIndex(0)
         self.outer_stack.setCurrentIndex(0)
+
+    def _reset_analysis_page_state(self):
+        """Hasar analizi sayfasındaki geçici UI durumunu sıfırlar
+        (yüklenen görsel, son analiz sonucu vb.). Kaydedilmiş raporları
+        (history_entries) etkilemez."""
+        self.current_image_path = None
+        self.last_analysis = None
+        self.last_vehicle = None
+        self.saved_analysis = None
+
+        if hasattr(self, "image_label") and self.image_label is not None:
+            self.image_label.setPixmap(QPixmap())
+            self.image_label.setText(
+                "Görsel henüz yüklenmedi\n\nBurada araç görseli önizlenecek"
+            )
+            self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        if hasattr(self, "result_status"):
+            self.result_status.setText("Henüz analiz yapılmadı")
+            self.result_level.setText("-")
+            self.result_cost.setText("-")
+            self.result_parts.setText("-")
+            self.result_confidence.setText("-")
+            self.result_note.setText("-")
+
+        if hasattr(self, "status_pill"):
+            self.status_pill.setText("Bekleniyor")
+
+        if hasattr(self, "save_button"):
+            self.save_button.setText("Analizi Kaydet")
+            self.save_button.setEnabled(True)
+            self.save_button.hide()
 
     def _apply_role_visibility(self):
         is_mechanic = (self.current_user or {}).get("user_type") == "mechanic"
@@ -1847,6 +1999,13 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             updated = dialog.get_values()
             self.current_user.update(updated)
+            email = self.current_user.get("email")
+            if email:
+                try:
+                    from database.crud import update_user_by_email
+                    update_user_by_email(email, updated)
+                except Exception:
+                    pass
             self.refresh_user_strip()
             self._refresh_own_car_display()
 
