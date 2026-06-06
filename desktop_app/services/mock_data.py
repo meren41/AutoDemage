@@ -186,6 +186,14 @@ def login_user(email, phone):
         return None, "Gmail ve telefon numarasını girin."
     for user in _USER_STORE:
         if user["email"] == email and user["phone"] == phone:
+            lat = user.get("home_lat")
+            lon = user.get("home_lon")
+            if lat is not None and lon is not None:
+                set_user_location(
+                    user.get("home_city") or _USER_LOCATION["city"],
+                    user.get("home_district") or _USER_LOCATION["district"],
+                    float(lat), float(lon),
+                )
             return user, "Giriş başarılı."
     return None, "Gmail veya telefon numarası hatalı."
 
@@ -305,6 +313,86 @@ def detect_user_location_ip():
             return loc
     except Exception:
         pass
+    return None
+
+
+def _nominatim_query(q):
+    """Tek bir Nominatim çağrısı. Sonuç bulunmazsa None."""
+    try:
+        import requests
+        resp = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": q, "format": "json", "limit": 1, "addressdetails": 1},
+            headers={"User-Agent": "AutoDemage/1.0 (desktop-app)"},
+            timeout=8,
+        )
+        data = resp.json() or []
+        if not data:
+            return None
+        return data[0]
+    except Exception as exc:
+        logger.debug("nominatim query failed (%s): %s", q, exc)
+        return None
+
+
+def geocode_address(query, city="", district="", country="Türkiye"):
+    """Free-form address -> {city, district, lat, lon} via Nominatim.
+    Sırasıyla şunları dener:
+      1) tam adres + ilçe + il + ülke
+      2) ilçe + il + ülke
+      3) il + ülke
+    Hiçbiri sonuç vermezse None."""
+    query = (query or "").strip()
+    city = (city or "").strip()
+    district = (district or "").strip()
+
+    candidates = []
+    full = ", ".join([p for p in (query, district, city, country) if p])
+    if full and full != country:
+        candidates.append(full)
+    if district and city:
+        candidates.append(f"{district}, {city}, {country}")
+    if city:
+        candidates.append(f"{city}, {country}")
+
+    seen = set()
+    for q in candidates:
+        if q in seen:
+            continue
+        seen.add(q)
+        item = _nominatim_query(q)
+        if not item:
+            continue
+        addr = item.get("address") or {}
+        # Türkiye'de il = province/state, ilçe = town/city_district/municipality.
+        # Nominatim büyükşehirlerde "city" alanını ilçe için de döndürebildiğinden
+        # önce province/state'i tercih ediyoruz; kullanıcının yazdığı değer ise
+        # her zaman öncelikli.
+        resolved_city = (
+            addr.get("province")
+            or addr.get("state")
+            or addr.get("city")
+            or addr.get("town")
+            or ""
+        )
+        resolved_district = (
+            addr.get("town")
+            or addr.get("city_district")
+            or addr.get("municipality")
+            or addr.get("county")
+            or addr.get("suburb")
+            or ""
+        )
+        if resolved_city and resolved_district and resolved_city == resolved_district:
+            # town == province (örn. küçük yerleşim) — district'i boşalt.
+            resolved_district = ""
+        return {
+            "city": city or resolved_city,
+            "district": district or resolved_district,
+            "lat": float(item["lat"]),
+            "lon": float(item["lon"]),
+            "matched_query": q,
+        }
     return None
 
 
@@ -438,6 +526,79 @@ _MOCK_REPLIES = {
 }
 
 
+_READ_MARKERS = {}
+
+
+def _db_save_message(mechanic_id, sender, text=None, attachment=None, time_label=None):
+    try:
+        from database.crud import save_message
+        return save_message(mechanic_id, sender, text=text, attachment=attachment, time_label=time_label)
+    except Exception as exc:
+        logger.debug("DB save_message skipped: %s", exc)
+        return None
+
+
+def _hydrate_conversations_from_db():
+    """Uygulama açılışında veritabanındaki mesajları _CONVERSATIONS sözlüğüne
+    yükler — böylece uygulama kapatılıp tekrar açıldığında geçmiş sohbetler
+    kaybolmaz. DB'ye ulaşılamazsa sessizce geçilir ve uygulama bellek-içi
+    (geçici) modda çalışmaya devam eder."""
+    try:
+        from database.crud import init_db, list_all_messages
+    except Exception:
+        return
+    try:
+        init_db()
+        grouped = list_all_messages()
+    except Exception as exc:
+        logger.debug("DB conversation hydrate skipped: %s", exc)
+        return
+    for mechanic_id, messages in grouped.items():
+        if messages:
+            _CONVERSATIONS[mechanic_id] = messages
+            _READ_MARKERS[mechanic_id] = len(messages)
+
+
+_hydrate_conversations_from_db()
+
+
+def mark_conversation_read(mechanic_id):
+    """Customer has viewed the conversation with this mechanic up to its
+    current length — clears the unread badge for that thread."""
+    _READ_MARKERS[mechanic_id] = len(_CONVERSATIONS.get(mechanic_id, []))
+
+
+def get_unread_count(mechanic_id):
+    """Number of mechanic-sent messages the customer hasn't seen yet."""
+    convo = _CONVERSATIONS.get(mechanic_id, [])
+    seen = _READ_MARKERS.get(mechanic_id, 0)
+    return sum(1 for m in convo[seen:] if m.get("sender") == "mechanic")
+
+
+def has_unread_messages():
+    return any(get_unread_count(mid) > 0 for mid in _CONVERSATIONS)
+
+
+def get_user_conversations():
+    """List of conversation threads the customer has started, newest activity
+    first, with mechanic info, last message preview and unread count."""
+    result = []
+    for mechanic_id, messages in _CONVERSATIONS.items():
+        if not messages:
+            continue
+        mech = get_mechanic_by_id(mechanic_id)
+        if not mech:
+            continue
+        result.append({
+            "mechanic": mech,
+            "last_message": messages[-1],
+            "unread": get_unread_count(mechanic_id),
+            "message_count": len(messages),
+        })
+    result.reverse()
+    return result
+
+
 def get_conversation(mechanic_id):
     return list(_CONVERSATIONS.get(mechanic_id, []))
 
@@ -450,6 +611,7 @@ def add_message(mechanic_id, sender, text, attachment=None):
         "time": datetime.now().strftime("%H:%M"),
     }
     _CONVERSATIONS.setdefault(mechanic_id, []).append(msg)
+    _db_save_message(mechanic_id, sender, text=text, attachment=attachment, time_label=msg["time"])
     return msg
 
 
@@ -667,6 +829,78 @@ def get_marketplace_prices_for_parts(damaged_parts, brand=None, model=None):
 def get_brand_tier_label(brand):
     _, tier = _brand_multiplier(brand)
     return tier
+
+
+# Hasar tespiti "Far Kırığı", "Cam Kırığı", "Patlak Lastik" gibi HASAR TÜRÜ
+# isimleri döndürür — bunlar gerçek yedek parça adı değildir ve olduğu gibi
+# aratıldığında ("Far Kırığı orijinal yedek parça fiyatı" gibi) hiçbir sonuç
+# çıkmaz. Bu sözlük, hasar türünü aratılabilir gerçek parça/işlem adına çevirir.
+_DAMAGE_TYPE_TO_SEARCH_TERM = {
+    "göçük": "kaporta paneli",
+    "çizik": "kaporta boyası",
+    "çatlak": "tampon parçası",
+    "cam kırığı": "ön cam",
+    "far kırığı": "far",
+    "patlak lastik": "lastik",
+}
+
+
+def _searchable_part_name(part):
+    """'Far Kırığı (2)' gibi hasar-türü etiketlerini, bayilerde aratıldığında
+    gerçekten sonuç verecek bir parça/işlem adına ('Far' gibi) çevirir.
+    Zaten gerçek bir parça adıysa ('Ön tampon', 'Kaput' gibi) olduğu gibi döner."""
+    raw = (part or "").strip()
+    if not raw:
+        return raw
+    # "Far Kırığı (2)" -> "Far Kırığı"
+    base = raw.split(" (")[0].strip()
+    mapped = _DAMAGE_TYPE_TO_SEARCH_TERM.get(base.lower())
+    return mapped or base
+
+
+def build_oem_search_url(brand, query):
+    """Kullanıcıyı, aracın markasıyla ilgili yetkili bayi / orijinal parça
+    sonuçlarına yönlendiren genel bir Google araması açar. Belirli bir siteye
+    ('site:marka.com.tr') kilitlemiyoruz — çünkü resmi marka siteleri tekil
+    parça/fiyat sayfalarını nadiren indeksletir ve bu durumda arama hiç
+    sonuç döndürmüyordu. Bunun yerine markayı + 'yetkili bayi' / 'orijinal
+    parça' anahtar kelimeleriyle birlikte aratarak hem yetkili servis hem
+    de orijinal parça satan güvenilir kaynakları öne çıkarıyoruz."""
+    brand = (brand or "").strip()
+    q = quote_plus(f"{brand} {query}".strip())
+    return f"https://www.google.com/search?q={q}"
+
+
+def get_oem_links_for_parts(damaged_parts, brand=None, model=None):
+    """Hasarlı parçaların her biri için, aracın markasının yetkili bayisindeki
+    orijinal parçayı aramaya yönlendiren bir link; ayrıca markaya özel
+    orijinal boya / renk kodu araması için ayrı bir link döner."""
+    brand = (brand or "").strip()
+    model = (model or "").strip()
+    if not brand:
+        return []
+
+    results = []
+    seen_terms = set()
+    for part in damaged_parts:
+        search_term = _searchable_part_name(part)
+        if not search_term or search_term.lower() in seen_terms:
+            continue
+        seen_terms.add(search_term.lower())
+        query = f"{model} {search_term} orijinal yedek parça fiyatı yetkili bayi".strip()
+        results.append({
+            "part": part,
+            "label": f"{search_term} — Orijinal Parça",
+            "url": build_oem_search_url(brand, query),
+        })
+
+    paint_query = f"{model} orijinal boya kodu kaporta boyası yetkili servis".strip()
+    results.append({
+        "part": "Orijinal Boya",
+        "label": "Orijinal Boya / Renk Kodu",
+        "url": build_oem_search_url(brand, paint_query),
+    })
+    return results
 
 
 def get_mock_history():

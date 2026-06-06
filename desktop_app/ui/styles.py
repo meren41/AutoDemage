@@ -364,6 +364,36 @@ QPushButton#MarketLinkButton:pressed {
         stop:1 #7c4ee0);
 }
 
+/* ===== Orijinal Parça & Boya (OEM Bayi Linkleri) ===== */
+QPushButton#OemChip {
+    background: rgba(139, 92, 246, 0.10);
+    color: #d6deff;
+    border: 1px solid rgba(139, 92, 246, 0.28);
+    border-radius: 10px;
+    padding: 9px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+}
+QPushButton#OemChip:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 rgba(79, 107, 255, 0.28),
+        stop:1 rgba(139, 92, 246, 0.28));
+    color: #ffffff;
+    border: 1px solid rgba(139, 92, 246, 0.55);
+}
+QPushButton#OemChip:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #3f57e0,
+        stop:1 #7c4ee0);
+    color: #ffffff;
+}
+QPushButton#OemChip:disabled {
+    background: rgba(255,255,255,0.03);
+    color: #5b6a96;
+    border: 1px solid rgba(255,255,255,0.06);
+}
+
 QLineEdit {
     background: rgba(255,255,255,0.04);
     color: #e6ecff;
@@ -651,6 +681,204 @@ QPushButton#ChatSendBtn {
 }
 QPushButton#ChatSendBtn:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5f7bff, stop:1 #9b6cf6);
+}
+
+/* ===== Mesajlarım (Conversation List) ===== */
+QFrame#StatPill {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 14px;
+}
+QLabel#StatPillValue {
+    color: #ffffff;
+    font-size: 18px;
+    font-weight: 800;
+}
+QLabel#StatPillLabel {
+    color: #8795c2;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+}
+QFrame#ConversationCard {
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 16px;
+}
+QFrame#ConversationCard:hover {
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(139, 92, 246, 0.35);
+}
+QFrame#ConversationCardUnread {
+    background: rgba(79, 107, 255, 0.08);
+    border: 1px solid rgba(79, 107, 255, 0.32);
+    border-radius: 16px;
+}
+QFrame#ConversationCardUnread:hover {
+    background: rgba(79, 107, 255, 0.13);
+    border: 1px solid rgba(139, 92, 246, 0.5);
+}
+QLabel#ConversationName {
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+}
+QLabel#ConversationSeparator {
+    color: #4b5a86;
+    font-size: 11px;
+}
+QLabel#ConversationSpecialty {
+    color: #8ea0d5;
+    font-size: 11px;
+    font-weight: 600;
+}
+QLabel#ConversationTime {
+    color: #7a8bb8;
+    font-size: 11px;
+    font-weight: 600;
+}
+QLabel#ConversationPreviewIcon {
+    color: #6f7ea8;
+    font-size: 12px;
+}
+QLabel#ConversationPreview {
+    color: #a8b4dc;
+    font-size: 12px;
+}
+QLabel#ConversationBadge {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ef4444, stop:1 #f59e0b);
+    color: #ffffff;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 800;
+}
+QLabel#ConversationChevron {
+    color: #4b5a86;
+    font-size: 22px;
+    font-weight: 400;
+}
+QLabel#ConvoStatusOnline {
+    background: #34d399;
+    border: 2px solid #0d1530;
+    border-radius: 7px;
+}
+QLabel#ConvoStatusOffline {
+    background: #5b6a96;
+    border: 2px solid #0d1530;
+    border-radius: 7px;
+}
+QFrame#MessagesEmptyState {
+    background: transparent;
+}
+QLabel#MessagesEmptyIcon {
+    color: #8b5cf6;
+    font-size: 34px;
+    background: rgba(139, 92, 246, 0.12);
+    border-radius: 30px;
+    min-width: 60px;
+    max-width: 60px;
+    min-height: 60px;
+    max-height: 60px;
+    qproperty-alignment: AlignCenter;
+}
+QLabel#MessagesEmptyTitle {
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+/* ===== Notification Bell ===== */
+QPushButton#NotificationBtn {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 20px;
+    font-size: 16px;
+    padding: 0px;
+}
+QPushButton#NotificationBtn:hover {
+    background: rgba(255,255,255,0.09);
+    border: 1px solid rgba(139, 92, 246, 0.4);
+}
+QLabel#NotificationBadge {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ef4444, stop:1 #f59e0b);
+    border: 2px solid #0d1530;
+    border-radius: 6px;
+}
+
+/* ===== Tamirhane Gelen Kutusu (Inbox Chat) ===== */
+QFrame#InboxOwnBubble {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4f6bff, stop:1 #8b5cf6);
+    border-radius: 16px;
+    border-bottom-right-radius: 4px;
+}
+QFrame#InboxCustomerBubble {
+    background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 16px;
+    border-bottom-left-radius: 4px;
+}
+QFrame#InboxOwnBubble QLabel#InboxBubbleMeta { color: rgba(255,255,255,0.78); font-size: 10px; font-weight: 700; letter-spacing: 0.3px; }
+QFrame#InboxCustomerBubble QLabel#InboxBubbleMeta { color: #8ea0d5; font-size: 10px; font-weight: 700; letter-spacing: 0.3px; }
+QFrame#InboxOwnBubble QLabel#InboxBubbleText,
+QFrame#InboxCustomerBubble QLabel#InboxBubbleText { color: #ffffff; font-size: 13px; }
+QFrame#InboxOwnBubble QLabel#InboxAttachmentChip,
+QFrame#InboxCustomerBubble QLabel#InboxAttachmentChip {
+    background: rgba(0,0,0,0.22); color: #ffffff;
+    border-radius: 9px; padding: 6px 10px;
+    font-size: 12px; font-weight: 700;
+}
+QFrame#InboxOwnBubble QLabel#InboxAttachmentSummary,
+QFrame#InboxCustomerBubble QLabel#InboxAttachmentSummary {
+    color: rgba(255,255,255,0.85); font-size: 11px; padding: 2px 2px 0 2px;
+}
+QPushButton#InboxReportLink {
+    background: rgba(0,0,0,0.18);
+    color: #ffffff;
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 9px;
+    padding: 7px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: left;
+    margin-top: 2px;
+}
+QPushButton#InboxReportLink:hover {
+    background: rgba(0,0,0,0.30);
+    border: 1px solid rgba(255,255,255,0.4);
+}
+
+QFrame#WorkshopReplyBar {
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 18px;
+}
+QLineEdit#WorkshopReplyInput {
+    background: rgba(255,255,255,0.05);
+    color: #e6ecff;
+    border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 18px;
+    padding: 10px 16px;
+    font-size: 13px;
+    min-height: 26px;
+    selection-background-color: rgba(124, 140, 255, 0.35);
+}
+QLineEdit#WorkshopReplyInput:focus {
+    border: 1px solid rgba(139, 92, 246, 0.55);
+    background: rgba(255,255,255,0.08);
+}
+QPushButton#WorkshopReplyBtn {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4f6bff, stop:1 #8b5cf6);
+    color: #ffffff;
+    border: none;
+    border-radius: 21px;
+    font-size: 16px;
+    font-weight: 700;
+}
+QPushButton#WorkshopReplyBtn:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5f7bff, stop:1 #9b6cf6);
+}
+QPushButton#WorkshopReplyBtn:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3f57e0, stop:1 #7c4ee0);
 }
 
 /* ===== Report Picker Dialog ===== */

@@ -1,0 +1,12 @@
+# Büyük model ağırlıkları ve veri setleri (GitHub'a gönderilmemeli)
+desktop_app/datasets/
+desktop_app/training/
+desktop_app/models/
+*.pt
+
+# Python derlenmiş dosyalar
+__pycache__/
+*.pyc
+
+# Yerel veritabanı
+*.db

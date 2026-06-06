@@ -1,8 +1,9 @@
 import datetime
 import os
 import re
+from services.damage_detector import DamageDetector
 
-from PyQt6.QtCore import Qt, QSize, QUrl
+from PyQt6.QtCore import Qt, QSize, QUrl, QTimer
 from PyQt6.QtGui import QPixmap, QPainter, QPainterPath, QIcon, QColor, QFont, QDesktopServices
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
@@ -36,6 +37,7 @@ CAR_BRANDS = [
     ("Škoda", "#4ba82e"),
     ("SEAT", "#d9272e"),
     ("Dacia", "#50534a"),
+    ("Togg", "#0a2e4f"),
 ]
 
 YEAR_OPTIONS = [str(y) for y in range(datetime.datetime.now().year, 1989, -1)]
@@ -209,6 +211,9 @@ BRAND_MODELS = {
         "Duster", "Duster Pick-Up", "Dokker", "Dokker Van", "Lodgy",
         "Jogger", "Spring", "Bigster",
     ],
+    "Togg": [
+        "T10X", "T10X V1", "T10X V2", "T10F", "T10F Fastback",
+    ],
 }
 
 
@@ -330,21 +335,29 @@ from services.mock_data import (
     get_mock_repairers,
     get_marketplace_prices_for_parts,
     get_brand_tier_label,
+    get_oem_links_for_parts,
     register_user,
     register_mechanic,
     login_user,
     get_user_location,
+    set_user_location,
     detect_user_location_ip,
+    geocode_address,
     get_nearby_mechanics,
     get_mechanic_by_id,
     get_mechanic_inbox,
     update_mechanic_profile,
+    add_message,
+    get_user_conversations,
+    mark_conversation_read,
+    has_unread_messages,
 )
 
 
 MENU_ITEMS = [
     ("\u2756", "Hasar Analizi"),
     ("\u25CE", "En Yakın Tamirciler"),
+    ("✉", "Mesajlarım"),
     ("\u25A3", "Parça Fiyat Karşılaştırma"),
     ("\u29C9", "Geçmiş Hasar Kayıtları"),
     ("\u2692", "Tamirhanem"),
@@ -363,8 +376,15 @@ class MainWindow(QMainWindow):
         self.saved_analysis = None
         self.history_entries = []
         self.current_user = None
+        self.detector = DamageDetector()
+        self.last_annotated_image_path = None
 
         self.init_ui()
+
+        self.notif_timer = QTimer(self)
+        self.notif_timer.setInterval(4000)
+        self.notif_timer.timeout.connect(self.refresh_notification_badge)
+        self.notif_timer.start()
 
     def init_ui(self):
         self.outer_stack = QStackedWidget()
@@ -424,7 +444,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(btn)
             self.menu_buttons.append(btn)
 
-        (self.btn_analysis, self.btn_repairers, self.btn_market,
+        (self.btn_analysis, self.btn_repairers, self.btn_messages, self.btn_market,
          self.btn_history, self.btn_workshop) = self.menu_buttons
         self.btn_workshop.setVisible(False)
 
@@ -435,7 +455,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(divider)
         layout.addSpacing(10)
 
-        footer = QLabel("Model bağlantısı daha sonra eklenecek.")
+        footer = QLabel("YOLOv8 hasar tespit modeli aktif.")
         footer.setObjectName("Muted")
         footer.setWordWrap(True)
         layout.addWidget(footer)
@@ -454,12 +474,14 @@ class MainWindow(QMainWindow):
 
         self.analysis_page = self.build_analysis_page()
         self.repairers_page = self.build_repairers_page()
+        self.messages_page = self.build_messages_page()
         self.market_page = self.build_marketplace_page()
         self.history_page = self.build_history_page()
         self.workshop_page = self.build_mechanic_workshop_page()
 
         self.pages.addWidget(self.analysis_page)
         self.pages.addWidget(self.repairers_page)
+        self.pages.addWidget(self.messages_page)
         self.pages.addWidget(self.market_page)
         self.pages.addWidget(self.history_page)
         self.pages.addWidget(self.workshop_page)
@@ -477,6 +499,25 @@ class MainWindow(QMainWindow):
         layout.setSpacing(12)
 
         layout.addStretch()
+
+        self.notif_wrap = QWidget()
+        self.notif_wrap.setFixedSize(40, 40)
+
+        self.notif_btn = QPushButton("🔔", self.notif_wrap)
+        self.notif_btn.setObjectName("NotificationBtn")
+        self.notif_btn.setGeometry(0, 0, 40, 40)
+        self.notif_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.notif_btn.setToolTip("Mesajlarım")
+        self.notif_btn.clicked.connect(self.open_messages_shortcut)
+
+        self.notif_badge = QLabel("", self.notif_wrap)
+        self.notif_badge.setObjectName("NotificationBadge")
+        self.notif_badge.setFixedSize(11, 11)
+        self.notif_badge.move(26, 3)
+        self.notif_badge.setVisible(False)
+
+        layout.addWidget(self.notif_wrap)
+        layout.addSpacing(2)
 
         self.user_avatar = QLabel()
         self.user_avatar.setObjectName("UserAvatar")
@@ -851,6 +892,16 @@ class MainWindow(QMainWindow):
         loc_text_layout.addWidget(self.loc_title_label)
         loc_text_layout.addWidget(self.loc_value_label)
 
+        self.loc_custom_btn = QPushButton("📍  Farklı Konumla Ara")
+        self.loc_custom_btn.setObjectName("LocationRefreshBtn")
+        self.loc_custom_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.loc_custom_btn.clicked.connect(self.search_by_custom_location)
+
+        self.loc_profile_btn = QPushButton("🏠  Profildeki Konum")
+        self.loc_profile_btn.setObjectName("LocationRefreshBtn")
+        self.loc_profile_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.loc_profile_btn.clicked.connect(self.use_profile_location)
+
         self.loc_refresh_btn = QPushButton("⟳  Konumumu Güncelle")
         self.loc_refresh_btn.setObjectName("LocationRefreshBtn")
         self.loc_refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -858,6 +909,8 @@ class MainWindow(QMainWindow):
 
         loc_layout.addWidget(pin)
         loc_layout.addLayout(loc_text_layout, 1)
+        loc_layout.addWidget(self.loc_profile_btn)
+        loc_layout.addWidget(self.loc_custom_btn)
         loc_layout.addWidget(self.loc_refresh_btn)
 
         layout.addWidget(loc_card)
@@ -900,6 +953,87 @@ class MainWindow(QMainWindow):
                 self, "Konum Tespiti",
                 "Konum otomatik tespit edilemedi. Varsayılan konum (İstanbul) kullanılıyor.",
             )
+
+    def use_profile_location(self):
+        if not self.current_user:
+            return
+        lat = self.current_user.get("home_lat")
+        lon = self.current_user.get("home_lon")
+
+        if lat is None or lon is None:
+            home_address = self.current_user.get("home_address", "")
+            home_city = self.current_user.get("home_city", "")
+            home_district = self.current_user.get("home_district", "")
+            if not (home_address or home_city or home_district):
+                QMessageBox.information(
+                    self, "Profildeki Konum",
+                    "Profilinizde kayıtlı bir adres yok. Profil → Konum Bilgisi bölümünden adres girin.",
+                )
+                return
+
+            self.loc_profile_btn.setEnabled(False)
+            self.loc_profile_btn.setText("🏠  Aranıyor...")
+            QApplication.processEvents()
+            geo = geocode_address(home_address, city=home_city, district=home_district)
+            self.loc_profile_btn.setEnabled(True)
+            self.loc_profile_btn.setText("🏠  Profildeki Konum")
+            if not geo:
+                QMessageBox.warning(
+                    self, "Konum Bulunamadı",
+                    "Profilinizdeki adres koordinatlara çevrilemedi. "
+                    "Profil → Konum Bilgisi bölümünden daha açıklayıcı bir adres girin "
+                    "(örn. İl + İlçe en az dolu olmalı).",
+                )
+                return
+            lat, lon = geo["lat"], geo["lon"]
+            self.current_user["home_lat"] = lat
+            self.current_user["home_lon"] = lon
+            email = self.current_user.get("email")
+            if email:
+                try:
+                    from database.crud import update_user_by_email
+                    update_user_by_email(email, {"home_lat": lat, "home_lon": lon})
+                except Exception:
+                    pass
+
+        set_user_location(
+            self.current_user.get("home_city") or "",
+            self.current_user.get("home_district") or "",
+            float(lat), float(lon),
+        )
+        self._update_location_label()
+        self._populate_mechanics()
+
+    def search_by_custom_location(self):
+        dialog = CustomLocationDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.get_values()
+        if not any(values.values()):
+            return
+        self.loc_custom_btn.setEnabled(False)
+        self.loc_custom_btn.setText("📍  Aranıyor...")
+        QApplication.processEvents()
+        geo = geocode_address(
+            values.get("address", ""),
+            city=values.get("city", ""),
+            district=values.get("district", ""),
+        )
+        self.loc_custom_btn.setEnabled(True)
+        self.loc_custom_btn.setText("📍  Farklı Konumla Ara")
+        if not geo:
+            QMessageBox.warning(
+                self, "Konum Bulunamadı",
+                "Girdiğiniz adres için koordinat bulunamadı. Daha açıklayıcı bir adres deneyin.",
+            )
+            return
+        set_user_location(
+            values.get("city") or geo.get("city") or "",
+            values.get("district") or geo.get("district") or "",
+            float(geo["lat"]), float(geo["lon"]),
+        )
+        self._update_location_label()
+        self._populate_mechanics()
 
     def _populate_mechanics(self):
         while self.mechanics_layout.count() > 1:
@@ -977,7 +1111,36 @@ class MainWindow(QMainWindow):
         if not mech:
             return
         dlg = ChatDialog(mech, report_payloads=self._build_report_payloads(), parent=self)
+        dlg.finished.connect(lambda _r, mid=mechanic_id: self._on_chat_dialog_closed(mid))
         dlg.show()
+        mark_conversation_read(mechanic_id)
+        self.refresh_notification_badge()
+        if hasattr(self, "messages_page"):
+            self.refresh_messages_page()
+
+    def _on_chat_dialog_closed(self, mechanic_id):
+        mark_conversation_read(mechanic_id)
+        self.refresh_notification_badge()
+        if hasattr(self, "messages_page"):
+            self.refresh_messages_page()
+
+    def open_messages_shortcut(self):
+        if not self.menu_buttons:
+            return
+        is_mechanic = (self.current_user or {}).get("user_type") == "mechanic"
+        target = self.btn_workshop if is_mechanic else self.btn_messages
+        try:
+            index = self.menu_buttons.index(target)
+        except ValueError:
+            return
+        self.switch_page(index)
+
+    def refresh_notification_badge(self):
+        if not hasattr(self, "notif_badge"):
+            return
+        is_mechanic = (self.current_user or {}).get("user_type") == "mechanic"
+        unread = (not is_mechanic) and self.current_user is not None and has_unread_messages()
+        self.notif_badge.setVisible(bool(unread))
 
     def _entry_to_payload(self, entry):
         a = entry.get("analysis") or {}
@@ -1002,6 +1165,281 @@ class MainWindow(QMainWindow):
     def _build_report_payloads(self):
         entries = getattr(self, "history_entries", []) or []
         return [self._entry_to_payload(e) for e in entries]
+
+    def build_messages_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(36, 34, 36, 28)
+        layout.setSpacing(20)
+
+        header_row = QHBoxLayout()
+        header_row.setSpacing(16)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(4)
+        title = QLabel("Mesajlarım")
+        title.setObjectName("PageTitle")
+        subtitle = QLabel("Tamircilerle yürüttüğünüz sohbetler ve paylaştığınız analiz raporları tek yerde.")
+        subtitle.setObjectName("Muted")
+        subtitle.setWordWrap(True)
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        header_row.addLayout(title_box, 1)
+
+        new_chat_btn = QPushButton("✎  Yeni Sohbet Başlat")
+        new_chat_btn.setObjectName("PrimaryButton")
+        new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        new_chat_btn.clicked.connect(self._goto_repairers_page)
+        header_row.addWidget(new_chat_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(header_row)
+
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(12)
+        self.msg_stat_total = self._build_stat_pill("Toplam Sohbet", "0")
+        self.msg_stat_unread = self._build_stat_pill("Okunmamış Mesaj", "0")
+        self.msg_stat_online = self._build_stat_pill("Çevrimiçi Tamirci", "0")
+        stats_row.addWidget(self.msg_stat_total)
+        stats_row.addWidget(self.msg_stat_unread)
+        stats_row.addWidget(self.msg_stat_online)
+        stats_row.addStretch(1)
+        layout.addLayout(stats_row)
+
+        card = QFrame()
+        card.setObjectName("Card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(24, 22, 24, 22)
+        card_layout.setSpacing(14)
+
+        list_header_row = QHBoxLayout()
+        list_title = QLabel("Sohbetlerim")
+        list_title.setObjectName("SectionTitle")
+        self.messages_desc = QLabel()
+        self.messages_desc.setObjectName("Muted")
+        refresh_btn = QPushButton("⟳  Yenile")
+        refresh_btn.setObjectName("GhostButton")
+        refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_btn.clicked.connect(self.refresh_messages_page)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_col.addWidget(list_title)
+        title_col.addWidget(self.messages_desc)
+        list_header_row.addLayout(title_col)
+        list_header_row.addStretch()
+        list_header_row.addWidget(refresh_btn)
+        card_layout.addLayout(list_header_row)
+
+        divider = QFrame()
+        divider.setObjectName("Divider")
+        divider.setFixedHeight(1)
+        card_layout.addWidget(divider)
+
+        self.messages_scroll = QScrollArea()
+        self.messages_scroll.setWidgetResizable(True)
+        self.messages_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.messages_host = QWidget()
+        self.messages_list_layout = QVBoxLayout(self.messages_host)
+        self.messages_list_layout.setContentsMargins(0, 2, 0, 2)
+        self.messages_list_layout.setSpacing(10)
+        self.messages_list_layout.addStretch(1)
+        self.messages_scroll.setWidget(self.messages_host)
+        card_layout.addWidget(self.messages_scroll, 1)
+
+        layout.addWidget(card, 1)
+        return page
+
+    def _goto_repairers_page(self):
+        if not self.menu_buttons:
+            return
+        try:
+            index = self.menu_buttons.index(self.btn_repairers)
+        except ValueError:
+            return
+        self.switch_page(index)
+
+    def _build_stat_pill(self, label_text, value_text):
+        pill = QFrame()
+        pill.setObjectName("StatPill")
+        h = QHBoxLayout(pill)
+        h.setContentsMargins(18, 12, 18, 12)
+        h.setSpacing(10)
+        value = QLabel(value_text)
+        value.setObjectName("StatPillValue")
+        text_col = QVBoxLayout()
+        text_col.setSpacing(0)
+        label = QLabel(label_text)
+        label.setObjectName("StatPillLabel")
+        text_col.addWidget(value)
+        text_col.addWidget(label)
+        h.addLayout(text_col)
+        pill._value_label = value
+        return pill
+
+    def refresh_messages_page(self):
+        if not hasattr(self, "messages_list_layout"):
+            return
+        while self.messages_list_layout.count() > 1:
+            item = self.messages_list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        conversations = get_user_conversations()
+
+        if hasattr(self, "msg_stat_total"):
+            self.msg_stat_total._value_label.setText(str(len(conversations)))
+        if hasattr(self, "msg_stat_unread"):
+            total_unread = sum(c["unread"] for c in conversations)
+            self.msg_stat_unread._value_label.setText(str(total_unread))
+        if hasattr(self, "msg_stat_online"):
+            online_count = sum(1 for c in conversations if c["mechanic"].get("online"))
+            self.msg_stat_online._value_label.setText(str(online_count))
+
+        if not conversations:
+            self.messages_desc.setText(
+                "Henüz bir tamirciyle sohbetiniz yok — 'En Yakın Tamirciler' sayfasından "
+                "bir tamirciyle iletişime geçip mesaj veya analiz raporu gönderebilirsiniz."
+            )
+            empty = self._build_messages_empty_state()
+            self.messages_list_layout.insertWidget(self.messages_list_layout.count() - 1, empty)
+            self.refresh_notification_badge()
+            return
+
+        total_unread = sum(c["unread"] for c in conversations)
+        if total_unread:
+            self.messages_desc.setText(
+                f"{len(conversations)} aktif sohbet  •  {total_unread} okunmamış mesaj"
+            )
+        else:
+            self.messages_desc.setText(f"{len(conversations)} aktif sohbet  •  tüm mesajlar okundu")
+
+        for convo in conversations:
+            row = self._build_conversation_row(convo)
+            self.messages_list_layout.insertWidget(self.messages_list_layout.count() - 1, row)
+
+        self.refresh_notification_badge()
+
+    def _build_messages_empty_state(self):
+        wrap = QFrame()
+        wrap.setObjectName("MessagesEmptyState")
+        v = QVBoxLayout(wrap)
+        v.setContentsMargins(28, 36, 28, 36)
+        v.setSpacing(10)
+        v.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        icon = QLabel("✉")
+        icon.setObjectName("MessagesEmptyIcon")
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        title = QLabel("Henüz bir sohbetiniz yok")
+        title.setObjectName("MessagesEmptyTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        hint = QLabel(
+            "Bir tamirciyle iletişime geçtiğinizde sohbetleriniz ve paylaştığınız\n"
+            "analiz raporları burada görünecek."
+        )
+        hint.setObjectName("Muted")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setWordWrap(True)
+
+        cta = QPushButton("En Yakın Tamircileri Gör")
+        cta.setObjectName("PrimaryButton")
+        cta.setCursor(Qt.CursorShape.PointingHandCursor)
+        cta.clicked.connect(self._goto_repairers_page)
+
+        v.addWidget(icon)
+        v.addWidget(title)
+        v.addWidget(hint)
+        v.addWidget(cta, 0, Qt.AlignmentFlag.AlignCenter)
+        return wrap
+
+    def _build_conversation_row(self, convo):
+        mech = convo["mechanic"]
+        last = convo["last_message"]
+        unread = convo["unread"]
+        is_online = bool(mech.get("online"))
+
+        card = QFrame()
+        card.setObjectName("ConversationCardUnread" if unread > 0 else "ConversationCard")
+        card.setCursor(Qt.CursorShape.PointingHandCursor)
+        h = QHBoxLayout(card)
+        h.setContentsMargins(16, 14, 18, 14)
+        h.setSpacing(16)
+
+        avatar_wrap = QWidget()
+        avatar_wrap.setFixedSize(52, 52)
+        initial = (mech.get("name") or "?")[:1].upper()
+        avatar = QLabel(avatar_wrap)
+        avatar.setPixmap(_make_avatar(mech.get("color", "#4f6bff"), initial, 50))
+        avatar.setFixedSize(50, 50)
+        avatar.move(0, 0)
+        status_dot = QLabel(avatar_wrap)
+        status_dot.setObjectName("ConvoStatusOnline" if is_online else "ConvoStatusOffline")
+        status_dot.setFixedSize(14, 14)
+        status_dot.move(38, 38)
+        h.addWidget(avatar_wrap)
+
+        info = QVBoxLayout()
+        info.setSpacing(5)
+
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name = QLabel(mech.get("name", ""))
+        name.setObjectName("ConversationName")
+        name_row.addWidget(name)
+        if mech.get("specialty"):
+            sep = QLabel("•")
+            sep.setObjectName("ConversationSeparator")
+            spec = QLabel(mech["specialty"])
+            spec.setObjectName("ConversationSpecialty")
+            name_row.addWidget(sep)
+            name_row.addWidget(spec)
+        name_row.addStretch()
+        info.addLayout(name_row)
+
+        prefix = "Siz: " if last.get("sender") == "user" else ""
+        att = last.get("attachment")
+        if last.get("text"):
+            preview_text = last["text"]
+        elif att:
+            preview_text = f"📎 {att.get('title', 'Analiz Raporu')}"
+        else:
+            preview_text = ""
+        preview_row = QHBoxLayout()
+        preview_row.setSpacing(6)
+        preview_icon = QLabel("↩" if last.get("sender") == "user" else "💬")
+        preview_icon.setObjectName("ConversationPreviewIcon")
+        preview = QLabel()
+        preview.setObjectName("ConversationPreview")
+        fm = preview.fontMetrics()
+        preview.setText(fm.elidedText(f"{prefix}{preview_text}", Qt.TextElideMode.ElideRight, 400))
+        preview_row.addWidget(preview_icon)
+        preview_row.addWidget(preview, 1)
+        info.addLayout(preview_row)
+
+        h.addLayout(info, 1)
+
+        right_col = QVBoxLayout()
+        right_col.setSpacing(8)
+        time_lbl = QLabel(last.get("time", ""))
+        time_lbl.setObjectName("ConversationTime")
+        time_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+        right_col.addWidget(time_lbl, 0, Qt.AlignmentFlag.AlignRight)
+        if unread > 0:
+            badge = QLabel(str(unread))
+            badge.setObjectName("ConversationBadge")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setFixedSize(24, 24)
+            right_col.addWidget(badge, 0, Qt.AlignmentFlag.AlignRight)
+        else:
+            right_col.addStretch(1)
+        h.addLayout(right_col)
+
+        chevron = QLabel("›")
+        chevron.setObjectName("ConversationChevron")
+        h.addWidget(chevron, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        card.mousePressEvent = lambda _ev, mid=mech.get("id"): self.open_chat_with(mid)
+        return card
 
     def build_marketplace_page(self):
         page = QWidget()
@@ -1058,7 +1496,9 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.market_table.verticalHeader().setVisible(False)
         self.market_table.setShowGrid(False)
-        self.market_table.verticalHeader().setDefaultSectionSize(44)
+        self.market_table.verticalHeader().setDefaultSectionSize(46)
+        self.market_table.setMinimumHeight(360)
+        self.market_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self.market_note = QLabel(
             "ℹ  Fiyatlar Türkiye aftermarket piyasasındaki ortalama satış fiyatlarını yansıtır. "
@@ -1068,10 +1508,31 @@ class MainWindow(QMainWindow):
         self.market_note.setObjectName("Muted")
         self.market_note.setWordWrap(True)
 
+        oem_divider = QFrame()
+        oem_divider.setObjectName("Divider")
+        oem_divider.setFixedHeight(1)
+
+        self.oem_title = QLabel("Orijinal Parça & Boya — Yetkili Bayi")
+        self.oem_title.setObjectName("SectionTitle")
+
+        self.oem_desc = QLabel()
+        self.oem_desc.setObjectName("Muted")
+        self.oem_desc.setWordWrap(True)
+
+        self.oem_host = QWidget()
+        self.oem_grid_layout = QGridLayout(self.oem_host)
+        self.oem_grid_layout.setContentsMargins(0, 4, 0, 0)
+        self.oem_grid_layout.setHorizontalSpacing(10)
+        self.oem_grid_layout.setVerticalSpacing(10)
+
         right_layout.addWidget(self.market_right_title)
         right_layout.addWidget(self.market_desc)
-        right_layout.addWidget(self.market_table, 1)
+        right_layout.addWidget(self.market_table, 4)
         right_layout.addWidget(self.market_note)
+        right_layout.addWidget(oem_divider)
+        right_layout.addWidget(self.oem_title)
+        right_layout.addWidget(self.oem_desc)
+        right_layout.addWidget(self.oem_host)
 
         body.addWidget(left_card, 1)
         body.addWidget(right_card, 2)
@@ -1081,6 +1542,29 @@ class MainWindow(QMainWindow):
         self.refresh_marketplace_page()
         return page
 
+    def _clear_oem_links(self):
+        if not hasattr(self, "oem_grid_layout"):
+            return
+        while self.oem_grid_layout.count():
+            item = self.oem_grid_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def _build_oem_chip(self, oem_item):
+        icon = "🎨" if oem_item["part"] == "Orijinal Boya" else "🔧"
+        chip = QPushButton(f"{icon}   {oem_item['label']}    ↗")
+        chip.setObjectName("OemChip")
+        chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        chip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        url = oem_item.get("url", "")
+        if url:
+            chip.setToolTip(url)
+            chip.clicked.connect(lambda _checked, u=url: QDesktopServices.openUrl(QUrl(u)))
+        else:
+            chip.setEnabled(False)
+        return chip
+
     def refresh_marketplace_page(self):
         self.market_history_list.clear()
 
@@ -1089,6 +1573,8 @@ class MainWindow(QMainWindow):
                 "Henüz kayıtlı analiz yok. Bir hasar analizi yapıp kaydettiğinizde sol tarafta listelenecek ve tıkladığınızda hasarlı parçalar için fiyat karşılaştırması burada gösterilecek."
             )
             self.market_table.setRowCount(0)
+            self._clear_oem_links()
+            self.oem_desc.setText("Bir analiz kaydı seçtiğinizde, aracınızın markasına göre yetkili bayideki orijinal parça ve boya arama linkleri burada listelenecek.")
             return
 
         for entry in self.history_entries:
@@ -1132,6 +1618,8 @@ class MainWindow(QMainWindow):
                 "Bu analizde belirgin hasarlı parça tespit edilmemiş."
             )
             self.market_table.setRowCount(0)
+            self._clear_oem_links()
+            self.oem_desc.setText("Bu analizde hasarlı parça tespit edilmediği için orijinal parça/boya önerisi gösterilemiyor.")
             return
 
         tier = get_brand_tier_label(brand)
@@ -1159,6 +1647,22 @@ class MainWindow(QMainWindow):
                 self.market_table.setCellWidget(row, 3, link_btn)
             else:
                 self.market_table.setItem(row, 3, QTableWidgetItem("-"))
+
+        self._clear_oem_links()
+        oem_items = get_oem_links_for_parts(parts, brand=brand, model=model)
+        if brand:
+            self.oem_desc.setText(
+                f"{brand} yetkili bayisindeki orijinal parça ve boya/renk kodu aramasını açmak için bir etikete tıklayın — "
+                f"sizi {brand}'in resmi sitesine odaklı bir aramaya yönlendirir."
+            )
+        else:
+            self.oem_desc.setText(
+                "Orijinal parça/boya önerisi sunabilmemiz için bu kayıtta araç markası bilgisi bulunmuyor."
+            )
+        cols = 2
+        for i, oem_item in enumerate(oem_items):
+            chip = self._build_oem_chip(oem_item)
+            self.oem_grid_layout.addWidget(chip, i // cols, i % cols)
 
     def build_history_page(self):
         page = QWidget()
@@ -1350,8 +1854,44 @@ class MainWindow(QMainWindow):
         self.workshop_scroll.setWidget(self.workshop_messages_host)
         inbox_layout.addWidget(self.workshop_scroll, 1)
 
+        reply_bar = QFrame()
+        reply_bar.setObjectName("WorkshopReplyBar")
+        reply_lay = QHBoxLayout(reply_bar)
+        reply_lay.setContentsMargins(8, 8, 8, 8)
+        reply_lay.setSpacing(8)
+
+        self.workshop_reply_input = QLineEdit()
+        self.workshop_reply_input.setObjectName("WorkshopReplyInput")
+        self.workshop_reply_input.setPlaceholderText("Müşteriye yanıt yazın...")
+        self.workshop_reply_input.returnPressed.connect(self.send_mechanic_reply)
+
+        self.workshop_reply_btn = QPushButton("➤")
+        self.workshop_reply_btn.setObjectName("WorkshopReplyBtn")
+        self.workshop_reply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.workshop_reply_btn.setFixedSize(42, 42)
+        self.workshop_reply_btn.clicked.connect(self.send_mechanic_reply)
+
+        reply_lay.addWidget(self.workshop_reply_input, 1)
+        reply_lay.addWidget(self.workshop_reply_btn)
+        inbox_layout.addWidget(reply_bar)
+
         layout.addWidget(inbox_card, 1)
         return page
+
+    def send_mechanic_reply(self):
+        user = self.current_user or {}
+        mechanic_id = user.get("mechanic_id")
+        if not mechanic_id:
+            return
+        text = self.workshop_reply_input.text().strip()
+        if not text:
+            return
+        self.workshop_reply_input.clear()
+        add_message(mechanic_id, "mechanic", text)
+        self.refresh_mechanic_workshop_page()
+        QTimer.singleShot(50, lambda: self.workshop_scroll.verticalScrollBar().setValue(
+            self.workshop_scroll.verticalScrollBar().maximum()
+        ))
 
     def refresh_mechanic_workshop_page(self):
         user = self.current_user or {}
@@ -1428,55 +1968,60 @@ class MainWindow(QMainWindow):
             )
 
     def _build_workshop_message_row(self, msg):
-        wrap = QFrame()
-        wrap.setObjectName("Card")
-        v = QVBoxLayout(wrap)
-        v.setContentsMargins(14, 10, 14, 10)
+        is_own = msg.get("sender") == "mechanic"
+
+        bubble = QFrame()
+        bubble.setObjectName("InboxOwnBubble" if is_own else "InboxCustomerBubble")
+        bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
+        v = QVBoxLayout(bubble)
+        v.setContentsMargins(14, 9, 14, 8)
         v.setSpacing(4)
 
-        who = "Müşteri" if msg.get("sender") == "user" else "Siz"
-        head = QLabel(f"{who}   •   {msg.get('time','')}")
-        head.setObjectName("Muted")
-        v.addWidget(head)
-
-        text = msg.get("text") or ""
-        if text:
-            body = QLabel(text)
-            body.setWordWrap(True)
-            v.addWidget(body)
+        who = "Siz" if is_own else "Müşteri"
+        meta = QLabel(f"{who}  •  {msg.get('time','')}")
+        meta.setObjectName("InboxBubbleMeta")
+        v.addWidget(meta)
 
         att = msg.get("attachment")
         if att:
             title = att.get("title", "Analiz Raporu")
             summary = att.get("summary", "")
             entry = att.get("entry")
+            chip = QLabel(f"📎  {title}")
+            chip.setObjectName("InboxAttachmentChip")
+            chip.setWordWrap(True)
+            v.addWidget(chip)
+            if summary:
+                sm = QLabel(summary)
+                sm.setObjectName("InboxAttachmentSummary")
+                sm.setWordWrap(True)
+                v.addWidget(sm)
             if entry:
-                report_btn = QPushButton(f"📎  {title}\n{summary}\n\n▸ Detayları görüntüle")
-                report_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                report_btn.setStyleSheet(
-                    "QPushButton {"
-                    "background: rgba(139, 92, 246, 0.10);"
-                    "border: 1px solid rgba(139, 92, 246, 0.30);"
-                    "border-radius: 8px; padding: 10px 12px;"
-                    "text-align: left; color: #e8e6ff;"
-                    "} QPushButton:hover {"
-                    "background: rgba(139, 92, 246, 0.20);"
-                    "border-color: rgba(225, 200, 100, 0.60);"
-                    "}"
-                )
-                report_btn.clicked.connect(lambda _=False, e=entry: self._open_received_report(e))
-                v.addWidget(report_btn)
-            else:
-                report = QLabel(f"📎 <b>{title}</b><br>{summary}")
-                report.setTextFormat(Qt.TextFormat.RichText)
-                report.setWordWrap(True)
-                report.setStyleSheet(
-                    "background: rgba(139, 92, 246, 0.10);"
-                    "border: 1px solid rgba(139, 92, 246, 0.30);"
-                    "border-radius: 8px; padding: 8px 10px;"
-                )
-                v.addWidget(report)
-        return wrap
+                open_btn = QPushButton("▸  Raporu görüntüle")
+                open_btn.setObjectName("InboxReportLink")
+                open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                open_btn.clicked.connect(lambda _=False, e=entry: self._open_received_report(e))
+                v.addWidget(open_btn)
+
+        text = msg.get("text") or ""
+        if text:
+            body = QLabel(text)
+            body.setWordWrap(True)
+            body.setObjectName("InboxBubbleText")
+            body.setMaximumWidth(440)
+            v.addWidget(body)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        if is_own:
+            row.addStretch(1)
+            row.addWidget(bubble)
+        else:
+            row.addWidget(bubble)
+            row.addStretch(1)
+        wrapper = QWidget()
+        wrapper.setLayout(row)
+        return wrapper
 
     def _open_received_report(self, entry):
         if not entry:
@@ -1520,9 +2065,52 @@ class MainWindow(QMainWindow):
         if vehicle is None:
             return
 
-        result = get_mock_analysis_result()
+        import tempfile
+        base, ext = os.path.splitext(os.path.basename(self.current_image_path))
+        out_dir = os.path.join(tempfile.gettempdir(), "autodamage_annotated")
+        os.makedirs(out_dir, exist_ok=True)
+        output_path = os.path.join(out_dir, f"{base}_annotated{ext or '.jpg'}")
+
+        self.analyze_button.setEnabled(False)
+        self.status_pill.setText("Analiz Ediliyor...")
+        QApplication.processEvents()
+
+        try:
+            result = self.detector.analyze(self.current_image_path, output_path)
+        except FileNotFoundError as exc:
+            self.analyze_button.setEnabled(True)
+            self.status_pill.setText("Model Bulunamadı")
+            QMessageBox.critical(
+                self, "Model Bulunamadı",
+                f"Eğitilmiş model dosyası bulunamadı.\n\n{exc}\n\n"
+                "desktop_app/models/best.pt dosyasının mevcut olduğundan emin olun.",
+            )
+            return
+        except Exception as exc:
+            self.analyze_button.setEnabled(True)
+            self.status_pill.setText("Analiz Hatası")
+            QMessageBox.critical(
+                self, "Analiz Hatası",
+                f"Model analizi sırasında hata oluştu:\n\n{exc}",
+            )
+            return
+
+        self.analyze_button.setEnabled(True)
         self.last_analysis = result
         self.last_vehicle = vehicle
+        self.last_annotated_image_path = result.get("output_image_path")
+
+        if self.last_annotated_image_path and os.path.exists(self.last_annotated_image_path):
+            pix = QPixmap(self.last_annotated_image_path)
+            if not pix.isNull():
+                scaled = pix.scaled(
+                    self.image_label.width() - 20,
+                    self.image_label.height() - 20,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self.image_label.setPixmap(scaled)
+                self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.result_status.setText(result["damage_status"])
         self.result_level.setText(result["damage_level"])
@@ -1545,7 +2133,8 @@ class MainWindow(QMainWindow):
 
         entry = {
             "date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "image_path": self.current_image_path,
+            "image_path": self.last_annotated_image_path or self.current_image_path,
+            "original_image_path": self.current_image_path,
             "analysis": self.last_analysis,
             "vehicle": self.last_vehicle,
         }
@@ -1962,8 +2551,14 @@ class MainWindow(QMainWindow):
     def _apply_role_visibility(self):
         is_mechanic = (self.current_user or {}).get("user_type") == "mechanic"
         self.btn_workshop.setVisible(is_mechanic)
+        self.btn_messages.setVisible(not is_mechanic)
+        if hasattr(self, "notif_wrap"):
+            self.notif_wrap.setVisible(not is_mechanic)
         if is_mechanic:
             self.refresh_mechanic_workshop_page()
+        else:
+            self.refresh_messages_page()
+        self.refresh_notification_badge()
 
     def open_mechanic_profile_dialog(self):
         if not self.current_user or self.current_user.get("user_type") != "mechanic":
@@ -1998,6 +2593,32 @@ class MainWindow(QMainWindow):
         dialog = ProfileDialog(self.current_user, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             updated = dialog.get_values()
+
+            geo = None
+            addr_inputs = {
+                "address": updated.get("home_address", ""),
+                "city": updated.get("home_city", ""),
+                "district": updated.get("home_district", ""),
+            }
+            has_address_input = any(addr_inputs.values())
+            if has_address_input:
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                try:
+                    geo = geocode_address(
+                        addr_inputs["address"],
+                        city=addr_inputs["city"],
+                        district=addr_inputs["district"],
+                    )
+                finally:
+                    QApplication.restoreOverrideCursor()
+            if geo:
+                updated["home_lat"] = geo["lat"]
+                updated["home_lon"] = geo["lon"]
+                if geo.get("city") and not updated.get("home_city"):
+                    updated["home_city"] = geo["city"]
+                if geo.get("district") and not updated.get("home_district"):
+                    updated["home_district"] = geo["district"]
+
             self.current_user.update(updated)
             email = self.current_user.get("email")
             if email:
@@ -2006,6 +2627,33 @@ class MainWindow(QMainWindow):
                     update_user_by_email(email, updated)
                 except Exception:
                     pass
+
+            if updated.get("home_lat") is not None and updated.get("home_lon") is not None:
+                set_user_location(
+                    updated.get("home_city") or "",
+                    updated.get("home_district") or "",
+                    float(updated["home_lat"]), float(updated["home_lon"]),
+                )
+                if hasattr(self, "loc_value_label"):
+                    self._update_location_label()
+                if hasattr(self, "mechanics_layout"):
+                    self._populate_mechanics()
+                QMessageBox.information(
+                    self, "Konum Kaydedildi",
+                    f"Adresiniz kaydedildi ve konum güncellendi.\n\n"
+                    f"Bulunan konum: {geo.get('district') or '-'} / {geo.get('city') or '-'}\n"
+                    f"En yakın tamirciler bu konuma göre listelenecek.",
+                )
+            elif has_address_input:
+                QMessageBox.warning(
+                    self, "Konum Bulunamadı",
+                    "Adres kaydedildi fakat koordinatlar bulunamadı.\n\n"
+                    "• En azından İL ve İLÇE alanlarını eksiksiz doldurun\n"
+                    "• İl/İlçe adlarını Türkçe karakterleriyle doğru yazın "
+                    "(örn. \"İstanbul\", \"Beşiktaş\")\n"
+                    "• Çok özel adresler bulunamayabilir; daha kısa tutun.",
+                )
+
             self.refresh_user_strip()
             self._refresh_own_car_display()
 
@@ -2175,6 +2823,73 @@ class HistoryDetailDialog(QDialog):
 
 
 
+class CustomLocationDialog(QDialog):
+    """Küçük bir diyalog: kullanıcı farklı bir adres girerek o konuma göre
+    en yakın tamircileri aratabilsin."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Farklı Konumla Ara")
+        self.setStyleSheet(APP_STYLE)
+        self.setFixedSize(460, 360)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 24, 24, 20)
+        root.setSpacing(14)
+
+        title = QLabel("Farklı Konumla Ara")
+        title.setObjectName("PageTitle")
+        hint = QLabel("Girdiğiniz adrese en yakın tamirciler listelenecektir.")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+
+        def _mk(label_text, placeholder):
+            wrap = QVBoxLayout()
+            wrap.setSpacing(6)
+            lbl = QLabel(label_text)
+            lbl.setObjectName("FormLabel")
+            edt = QLineEdit()
+            edt.setPlaceholderText(placeholder)
+            wrap.addWidget(lbl)
+            wrap.addWidget(edt)
+            return wrap, edt
+
+        city_wrap, self.city_input = _mk("İL", "İstanbul")
+        district_wrap, self.district_input = _mk("İLÇE", "Kadıköy")
+        address_wrap, self.address_input = _mk("ADRES", "Mahalle, Cadde, Sokak, No")
+
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addLayout(city_wrap)
+        row.addLayout(district_wrap)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(12)
+        cancel_btn = QPushButton("Vazgeç")
+        cancel_btn.setObjectName("GhostButton")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        ok_btn = QPushButton("Ara")
+        ok_btn.setObjectName("PrimaryButton")
+        ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok_btn.clicked.connect(self.accept)
+        btn_row.addWidget(cancel_btn, 1)
+        btn_row.addWidget(ok_btn, 2)
+
+        root.addWidget(title)
+        root.addWidget(hint)
+        root.addLayout(row)
+        root.addLayout(address_wrap)
+        root.addStretch()
+        root.addLayout(btn_row)
+
+    def get_values(self):
+        return {
+            "city": self.city_input.text().strip(),
+            "district": self.district_input.text().strip(),
+            "address": self.address_input.text().strip(),
+        }
+
+
 class ProfileDialog(QDialog):
     def __init__(self, user, parent=None):
         super().__init__(parent)
@@ -2184,9 +2899,11 @@ class ProfileDialog(QDialog):
 
         self._photo_path = user.get("photo_path", "") or ""
 
+        self.setFixedSize(520, 860)
+
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 28, 28, 24)
-        root.setSpacing(16)
+        root.setSpacing(14)
 
         title = QLabel("Profil Düzenle")
         title.setObjectName("PageTitle")
@@ -2233,6 +2950,25 @@ class ProfileDialog(QDialog):
         year_wrap, self.year_combo = self._year_combo("ÜRETİM YILI", user.get("year", ""))
         self.brand_combo.currentIndexChanged.connect(self._on_brand_changed)
 
+        home_title = QLabel("KONUM BİLGİSİ")
+        home_title.setObjectName("FormLabel")
+        home_hint = QLabel("En yakın tamirciler bu konuma göre listelenecek.")
+        home_hint.setObjectName("Muted")
+        home_hint.setWordWrap(True)
+
+        home_city_wrap, self.home_city_input = self._field("İL", "İstanbul", user.get("home_city", ""))
+        home_district_wrap, self.home_district_input = self._field("İLÇE", "Beşiktaş", user.get("home_district", ""))
+        home_postal_wrap, self.home_postal_input = self._field("POSTA KODU", "34000", user.get("home_postal", ""))
+        home_address_wrap, self.home_address_input = self._field(
+            "ADRES", "Mahalle, Cadde, Sokak, No", user.get("home_address", "")
+        )
+
+        home_loc_row = QHBoxLayout()
+        home_loc_row.setSpacing(12)
+        home_loc_row.addLayout(home_city_wrap)
+        home_loc_row.addLayout(home_district_wrap)
+        home_loc_row.addLayout(home_postal_wrap)
+
         buttons_row = QHBoxLayout()
         buttons_row.setSpacing(12)
 
@@ -2257,6 +2993,11 @@ class ProfileDialog(QDialog):
         root.addLayout(brand_wrap)
         root.addLayout(model_wrap)
         root.addLayout(year_wrap)
+        root.addSpacing(6)
+        root.addWidget(home_title)
+        root.addWidget(home_hint)
+        root.addLayout(home_loc_row)
+        root.addLayout(home_address_wrap)
         root.addStretch()
         root.addLayout(buttons_row)
 
@@ -2388,6 +3129,10 @@ class ProfileDialog(QDialog):
             "car_model": model_value,
             "year": year_value,
             "photo_path": self._photo_path,
+            "home_city": self.home_city_input.text().strip(),
+            "home_district": self.home_district_input.text().strip(),
+            "home_postal": self.home_postal_input.text().strip(),
+            "home_address": self.home_address_input.text().strip(),
         }
 
 

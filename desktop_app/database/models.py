@@ -1,4 +1,5 @@
 """ORM models for the autodamage database."""
+import json
 from datetime import datetime
 
 from sqlalchemy import Column, DateTime, Float, Integer, String, Text
@@ -33,6 +34,13 @@ class User(Base):
     year = Column(String(16), nullable=True)
     photo_path = Column(Text, nullable=True)
 
+    home_city = Column(String(128), nullable=True)
+    home_district = Column(String(128), nullable=True)
+    home_postal = Column(String(32), nullable=True)
+    home_address = Column(Text, nullable=True)
+    home_lat = Column(Float, nullable=True)
+    home_lon = Column(Float, nullable=True)
+
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     def to_dict(self):
@@ -60,6 +68,12 @@ class User(Base):
             "car_model": self.car_model or "",
             "year": self.year or "",
             "photo_path": self.photo_path or "",
+            "home_city": self.home_city or "",
+            "home_district": self.home_district or "",
+            "home_postal": self.home_postal or "",
+            "home_address": self.home_address or "",
+            "home_lat": float(self.home_lat) if self.home_lat is not None else None,
+            "home_lon": float(self.home_lon) if self.home_lon is not None else None,
         }
 
 
@@ -110,6 +124,47 @@ class AnalysisReport(Base):
                 "year": self.vehicle_year or "",
                 "plate": self.vehicle_plate or "",
             },
+        }
+
+
+class Message(Base):
+    """Müşteri ile tamirci arasındaki sohbet mesajları. Uygulama kapatılıp
+    açıldığında 'Mesajlarım' / 'Tamirhanem' sayfalarının boş görünmemesi için
+    her mesaj burada kalıcı olarak saklanır."""
+
+    __tablename__ = "messages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    mechanic_id = Column(String(64), nullable=False, index=True)
+    sender = Column(String(32), nullable=False)
+    text = Column(Text, nullable=True)
+
+    attachment_title = Column(String(255), nullable=True)
+    attachment_summary = Column(Text, nullable=True)
+    attachment_entry = Column(Text, nullable=True)
+
+    time_label = Column(String(16), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    def to_dict(self):
+        attachment = None
+        if self.attachment_title or self.attachment_summary or self.attachment_entry:
+            entry = None
+            if self.attachment_entry:
+                try:
+                    entry = json.loads(self.attachment_entry)
+                except (TypeError, ValueError):
+                    entry = None
+            attachment = {
+                "title": self.attachment_title or "Analiz Raporu",
+                "summary": self.attachment_summary or "",
+                "entry": entry,
+            }
+        return {
+            "sender": self.sender,
+            "text": self.text or "",
+            "attachment": attachment,
+            "time": self.time_label or "",
         }
 
 

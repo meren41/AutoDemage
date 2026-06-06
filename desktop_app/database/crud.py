@@ -1,22 +1,44 @@
 """CRUD helpers for dataset analysis records."""
+import json
 import logging
 from typing import Iterable, Optional, Union
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from .db import Base, SessionLocal, engine
-from .models import AnalysisReport, DatasetAnalysis, User
+from .models import AnalysisReport, DatasetAnalysis, Message, User
 
 logger = logging.getLogger(__name__)
 
 
 def init_db():
-    """Create all tables if they don't already exist.
-
-    Call this once at application start-up (e.g. from main.py) so that the
-    schema is ready before the UI tries to write records.
-    """
+    """Create all tables if they don't already exist, then run lightweight
+    SQLite migrations for any columns added after the DB was first created."""
     Base.metadata.create_all(bind=engine)
+    _migrate_sqlite_add_columns()
+
+
+_USER_MIGRATIONS = [
+    ("home_city", "VARCHAR(128)"),
+    ("home_district", "VARCHAR(128)"),
+    ("home_postal", "VARCHAR(32)"),
+    ("home_address", "TEXT"),
+    ("home_lat", "FLOAT"),
+    ("home_lon", "FLOAT"),
+]
+
+
+def _migrate_sqlite_add_columns():
+    """Add missing columns on older SQLite DBs. Safe no-op for fresh DBs."""
+    try:
+        with engine.connect() as conn:
+            existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(users)")}
+            for col_name, col_type in _USER_MIGRATIONS:
+                if col_name not in existing:
+                    conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {col_name} {col_type}")
+            conn.commit()
+    except SQLAlchemyError as exc:
+        logger.debug("sqlite column migration skipped: %s", exc)
 
 
 def _normalize_text_list(value):
@@ -251,6 +273,71 @@ def delete_analysis_report(report_id: int) -> bool:
         session.rollback()
         logger.exception("delete_analysis_report failed: %s", exc)
         return False
+    finally:
+        session.close()
+
+
+def save_message(mechanic_id, sender, text=None, attachment=None, time_label=None):
+    """Bir sohbet mesajını kalıcı olarak kaydeder. Başarılıysa dict, hata
+    durumunda None döner — UI bu durumda yine de bellekte çalışmaya devam eder."""
+    if not mechanic_id or not sender:
+        return None
+    attachment = attachment or {}
+    entry = attachment.get("entry")
+    session = SessionLocal()
+    try:
+        row = Message(
+            mechanic_id=str(mechanic_id),
+            sender=str(sender),
+            text=(text or None),
+            attachment_title=attachment.get("title") or None,
+            attachment_summary=attachment.get("summary") or None,
+            attachment_entry=json.dumps(entry, ensure_ascii=False) if entry is not None else None,
+            time_label=time_label or None,
+        )
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return row.to_dict()
+    except SQLAlchemyError as exc:
+        session.rollback()
+        logger.exception("save_message failed: %s", exc)
+        return None
+    finally:
+        session.close()
+
+
+def list_messages(mechanic_id):
+    """Belirli bir tamirciyle olan sohbetin tüm mesajlarını zaman sırasıyla döner."""
+    if not mechanic_id:
+        return []
+    session = SessionLocal()
+    try:
+        rows = (session.query(Message)
+                .filter(Message.mechanic_id == str(mechanic_id))
+                .order_by(Message.id.asc())
+                .all())
+        return [r.to_dict() for r in rows]
+    except SQLAlchemyError as exc:
+        logger.exception("list_messages failed: %s", exc)
+        return []
+    finally:
+        session.close()
+
+
+def list_all_messages():
+    """Tüm sohbet mesajlarını tamirci kimliğine göre gruplandırılmış olarak
+    döner — uygulama açılışında hafızadaki sohbetleri yeniden kurmak için kullanılır."""
+    session = SessionLocal()
+    try:
+        rows = session.query(Message).order_by(Message.id.asc()).all()
+        grouped = {}
+        for r in rows:
+            grouped.setdefault(r.mechanic_id, []).append(r.to_dict())
+        return grouped
+    except SQLAlchemyError as exc:
+        logger.exception("list_all_messages failed: %s", exc)
+        return {}
     finally:
         session.close()
 
